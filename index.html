@@ -7957,6 +7957,18 @@
   window._isAssignableDay = _isAssignableDay;
   function getProjectById(id) { return state.projects.find(p => p.id === id); }
   // Auflösen einer Assignment-ID: kann ein Auftrags- oder (legacy) Projekt-Id sein
+  // Perf: Lookup über Index-Map statt Scan über alle Projekte×Aufträge pro Aufruf —
+  // die Auswertungen rufen das zehntausendfach auf (vorher quadratische Laufzeit bei
+  // vielen Projekten). Index wird bei Miss neu aufgebaut und in _invalidateCalcCache geleert.
+  function _buildAssignRefIndex() {
+    const m = new Map();
+    for (const p of state.projects) {
+      if (!m.has(p.id)) m.set(p.id, { type: 'project', proj: p });
+      for (const o of (p.orders || [])) m.set(o.id, { type: 'order', proj: p, order: o });
+    }
+    window._assignRefIndex = m;
+    return m;
+  }
   function resolveAssignmentRef(id) {
     // V10.5: Manuelle Tätigkeit (kein Baustellen-Bezug)
     if (typeof id === 'string' && id.startsWith('ca_')) {
@@ -7964,12 +7976,10 @@
       if (ca) return { type: 'custom', activity: ca };
       return null;
     }
-    for (const p of state.projects) {
-      const ord = (p.orders || []).find(o => o.id === id);
-      if (ord) return { type: 'order', proj: p, order: ord };
-      if (p.id === id) return { type: 'project', proj: p };
-    }
-    return null;
+    let idx = window._assignRefIndex || _buildAssignRefIndex();
+    let r = idx.get(id);
+    if (r === undefined) { idx = _buildAssignRefIndex(); r = idx.get(id); } // z.B. gerade neu angelegter Auftrag
+    return r || null;
   }
   function assignmentProjectId(id) {
     const r = resolveAssignmentRef(id);
@@ -21164,7 +21174,7 @@
       }
     });
     state.employees.forEach(e => {
-      if (e.name.toLowerCase().includes(lq) || (e.role||'').toLowerCase().includes(lq) || e.username.includes(lq)) {
+      if (e.name.toLowerCase().includes(lq) || (e.role||'').toLowerCase().includes(lq) || (e.username || e.login || '').toLowerCase().includes(lq)) {
         results.push({ type: 'MA', icon: '👤', name: e.name, sub: e.role || '',
           action: () => { if (mode === 'admin') openEmployeeProfile(e.id); } });
       }
@@ -29638,26 +29648,36 @@
         if (hours > 0) rows.push({ name: team.name, color: team.color || '#8e44ad', orders: [...orderSet], hours, days, leistung, mat, lohn, db: leistung - mat, gewinn: leistung - mat - lohn });
       });
     } else {
-      state.employees.filter(e => !e.hidden).forEach(emp => {
-        let hours = 0, days = 0, leistung = 0, mat = 0, lohn = 0;
-        const orders = [];
-        state.projects.forEach(proj => {
-          if (proj.status === 'draft') return; // V12.33 (Z4)
-          (proj.orders || []).forEach(o => {
-            const labor = calcOrderLaborCost(o, proj.id, range);
-            const eData = labor.byEmp[emp.id];
-            if (!eData || eData.hours <= 0) return;
-            const totals = calcOrderTotals(o);
-            const allLabor = calcOrderLaborCost(o, proj.id, null);
-            const allDays = Object.values(allLabor.byEmp).reduce((a, x) => a + _calWeight(x), 0);
+      // Perf: Jeden Auftrag EINMAL berechnen und auf die MA verteilen — vorher lief die
+      // komplette Projekt-/Auftragsschleife (inkl. calcOrderLaborCost/-Totals) pro MA erneut.
+      const agg = {}; // empId -> { hours, days, leistung, mat, lohn, orders: [] }
+      state.projects.forEach(proj => {
+        if (proj.status === 'draft') return; // V12.33 (Z4)
+        (proj.orders || []).forEach(o => {
+          const labor = calcOrderLaborCost(o, proj.id, range);
+          const active = Object.keys(labor.byEmp).filter(eid => (labor.byEmp[eid].hours || 0) > 0);
+          if (!active.length) return;
+          const totals = calcOrderTotals(o);
+          const allLabor = calcOrderLaborCost(o, proj.id, null);
+          const allDays = Object.values(allLabor.byEmp).reduce((a, x) => a + _calWeight(x), 0);
+          const label = (TRADES.find(t => t.key === o.tradeKey)?.icon || '🔧') + ' ' + proj.name;
+          active.forEach(eid => {
+            const eData = labor.byEmp[eid];
+            const a = agg[eid] || (agg[eid] = { hours: 0, days: 0, leistung: 0, mat: 0, lohn: 0, orders: [] });
             const factor = allDays > 0 ? eData.days / allDays : 0;
-            hours += eData.hours; days += eData.days;
-            leistung += totals.sum * factor; mat += (totals.mat + (totals.sub || 0) + (totals.disposal || 0)) * factor; // V13.1: inkl. Fremdleistung+Entsorgung
-            lohn += (eData.cost != null ? eData.cost : eData.days * getEmpEffRate(emp)); // V12.17 (P5) datumsgenau
-            orders.push((TRADES.find(t => t.key === o.tradeKey)?.icon || '🔧') + ' ' + proj.name);
+            a.hours += eData.hours; a.days += eData.days;
+            a.leistung += totals.sum * factor; a.mat += (totals.mat + (totals.sub || 0) + (totals.disposal || 0)) * factor; // V13.1: inkl. Fremdleistung+Entsorgung
+            const emp = state.employees.find(e => e.id === eid);
+            a.lohn += (eData.cost != null ? eData.cost : eData.days * getEmpEffRate(emp)); // V12.17 (P5) datumsgenau
+            a.orders.push(label);
           });
         });
-        if (hours > 0) rows.push({ name: emp.name, color: emp.color, orders, hours, days, leistung, mat, lohn, db: leistung - mat, gewinn: leistung - mat - lohn });
+      });
+      state.employees.filter(e => !e.hidden).forEach(emp => {
+        const a = agg[emp.id];
+        if (!a || a.hours <= 0) return;
+        rows.push({ name: emp.name, color: emp.color, orders: a.orders, hours: a.hours, days: a.days,
+                    leistung: a.leistung, mat: a.mat, lohn: a.lohn, db: a.leistung - a.mat, gewinn: a.leistung - a.mat - a.lohn });
       });
     }
     return rows;
@@ -36675,7 +36695,7 @@
       h += '</div>';
       h += '<div class="content">';
       h += '<div class="meta-rows">';
-      h += '<div>' + title + 'nummer: <strong>' + escapeHtml(inv.number) + '</strong></div>';
+      h += '<div>' + (title === 'Rechnung' ? 'Rechnungsnummer' : 'Gutschriftnummer') + ': <strong>' + escapeHtml(inv.number) + '</strong></div>';
       if (ps.name) h += '<div>Projekt: ' + escapeHtml(ps.name) + (fullME ? ' (ME ' + escapeHtml(fullME) + ')' : '') + '</div>';
       const psaParts = [];
       if (ps.pspNumber)    psaParts.push('PSP ' + ps.pspNumber);
@@ -49566,7 +49586,7 @@
   // ---------- P1: Cockpit-Caching ----------
   // Per-Render-Cache für teure Kalkulationen. Wird bei Mode-Switch / Save invalidiert.
   let _calcCache = { totals: new Map(), labor: new Map() };
-  function _invalidateCalcCache() { _calcCache.totals.clear(); _calcCache.labor.clear(); try { if (typeof window._clearConsumableShareMemo === 'function') window._clearConsumableShareMemo(); } catch(_e) {} }
+  function _invalidateCalcCache() { _calcCache.totals.clear(); _calcCache.labor.clear(); window._assignRefIndex = null; try { if (typeof window._clearConsumableShareMemo === 'function') window._clearConsumableShareMemo(); } catch(_e) {} }
   // V7.6: nach State-Mutationen aufrufen, damit Live-Updates frische Werte sehen
   window._invalidateCalcCache = _invalidateCalcCache;
   window._calcCache = _calcCache; // V7.52: Test-Diagnostik
