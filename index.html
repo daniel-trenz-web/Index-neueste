@@ -952,6 +952,9 @@
   }
 
 
+  /* Platz für den fixierten Notizen-FAB unten rechts — sonst verdeckt er
+     die letzten Zeilen langer Tabellen (Cockpit-Auslastung, Lagerbestand). */
+  #mainContent { padding-bottom: 64px; }
   /* Allgemeine Form-Styles für mainContent (nicht Modal) */
   #mainContent label {
     display: block; font-size: 12px; color: #666;
@@ -8990,6 +8993,12 @@
   });
 
   window.switchTab = function(tab) {
+    // Offenes Modal schließen — sonst rendert der neue Tab HINTER dem Modal
+    // und bleibt bis zum manuellen Schließen verdeckt.
+    try {
+      const _md = document.getElementById('modal');
+      if (_md && _md.style.display === 'flex') closeModal();
+    } catch (_e) {}
     // V7.46: Permission-basierte Tab-Erlaubnis (statt hardcoded Liste).
     // Tab wird nur erlaubt, wenn der MA die nötige Berechtigung hat.
     if (mode === 'employee') {
