@@ -139,4 +139,37 @@ Es gibt Projektmappe, Auftragsmappe, Kunden-/Gewerkauswertung. Was fehlt: **eine
 
 ---
 
-*Testumgebung: Chromium (Playwright), lokaler HTTP-Server. Demodaten der App (loadDemoIfEmpty). Alle Zeilenangaben beziehen sich auf `index.html` im Stand von Commit 97dd6ee.*
+## 7. Nachtrag: Testrunde 2 — End-to-End-Workflow, Lasttest, Fixes (05.07.2026)
+
+### End-to-End-Geschäftsablauf (alles im echten Browser durchgespielt)
+
+| Schritt | Ergebnis |
+|---|---|
+| Projekt-Wizard (4 Schritte: Kunde → HV → WE → Stammdaten+Gewerke) | ✅ Projekt + Auftrag angelegt; saubere Validierung (Warnung bei fehlendem Auftrags-PDF) |
+| Kalkulation | ✅ LV-Position 10 m² × 85 € → Summe 850 €, Material 40 % = 340 €, Rohgewinn 510 € — korrekt |
+| Kalender-Zuweisung | ✅ Montags-Zuweisung erzeugt Ist-Lohn 226 € (Lisa Müller); Sonntag korrekt 0 € (Tagessoll So = 0) |
+| Auftrags-Abschluss | ✅ Prozess-Gate greift: ohne unterschriebenen Bericht wird der Abschluss verweigert; mit Bericht klappt es |
+| Nachkalkulation | ✅ Übernimmt Vorkalkulation, Lohn automatisch aus Kalender (gesperrt), tatsächlicher Gewinn korrekt |
+| Rechnung | ✅ „Aus Vorkalkulation übernehmen" → RE-2026-0004, 850 € netto / 1.011,50 € brutto, fortlaufende Nummer; Validierung „Kein Kunde am Projekt" verhindert Speichern ohne Kunde |
+| Rechnungs-PDF | ✅ (nach lib/-Fix, s.u.) sauberes DIN-5008-Vektor-PDF mit Briefkopf, PSP/Auftrags-/Bestellnummern |
+| Mitarbeiter-Login | ✅ Admin setzt Passwort, l.mueller kann sich anmelden, MA-Ansicht (Kalender/Meine Projekte/Berichte) funktioniert |
+| Lasttest 300 Projekte / 616 Aufträge / ~1.200 Kalendertage | State nur 692 KB, Speichern 27 ms; Tabs Rechnungen/Einkauf/LV weiter < 25 ms |
+
+### In Testrunde 2 gefundene und BEHOBENE Probleme
+
+1. **`lib/`-Ordner fehlte im Repository (kritisch).** `index.html` lädt alle Bibliotheken lokal („KOMPLETT OFFLINE"), aber das Repo enthielt nur die HTML-Datei. Folge: PDF-Export („PDF-Bibliotheken nicht geladen"), ZIP-Voll-Backup, Eingangsrechnungs-PDF-Vorschau und QR-Codes waren komplett funktionsunfähig. → jsPDF, html2canvas, html2pdf, JSZip, pdf.js, qrcodejs ergänzt; Rechnungs-PDF im Browser verifiziert. **Noch offen:** `lib/tesseract/` (OCR-Texterkennung für Eingangsrechnungen) fehlt weiterhin — bei Bedarf ergänzen.
+2. **„Auswertungen"-Tab: 15,4 s → 1,1 s** bei 300 Projekten. Ursachen: `resolveAssignmentRef` durchsuchte pro Aufruf alle Projekte×Aufträge (jetzt Index-Map mit Cache-Invalidierung) und `buildWeekAggregates` wiederholte die komplette Auftragsberechnung pro Mitarbeiter (jetzt einmal pro Auftrag). Ergebniswerte mit Demodaten (KW 27) auf Cent-Gleichheit verifiziert.
+3. **Globale Suche stürzte ab** (`e.username` existiert am Mitarbeiter nicht — Feld heißt `login`) — jede Suche über das Legacy-Suchfeld warf einen TypeError. Behoben.
+4. **Tippfehler im Rechnungs-PDF:** „Rechnungnummer" → „Rechnungsnummer".
+5. (Aus Runde 1, ebenfalls gefixt: Modal bleibt bei Tab-Wechsel offen; Notizen-FAB verdeckt Tabellenzeilen.)
+
+### Verbleibende Beobachtungen aus Testrunde 2
+
+- **Renderzeiten bei 300+ Projekten:** Dashboard ~2,5 s, Projekte ~3,0 s, Cockpit ~3,5 s (Kalender 0,1 s, übrige Tabs < 25 ms). Für die Zielgröße eines Einzelbetriebs (< 100 aktive Projekte) unkritisch; wer mehr Historie ansammelt, profitiert von Archivierung (existiert) oder einer weiteren Memoisierung der Verbrauchsmaterial-Umlage.
+- **PDF-Anrede:** Bei Firmenkunden wird „Frau/Herr" vor dem Firmennamen gedruckt (Anrede des Ansprechpartners auf die Firma angewandt) — Anrede nur bei Personen ausgeben.
+- **Fehlermeldung PDF:** „bitte Internetverbindung prüfen" ist irreführend, da die Bibliotheken lokal liegen — besser: „lib/-Ordner fehlt/unvollständig".
+- Der in einem Testlauf beobachtete plötzliche „GESPERRT"-Zustand war ein Race in der Test-Automatisierung (Login-Klick vor fertigem State-Load), **kein App-Fehler** — im Leerlauf und über alle Abläufe blieb die Admin-Session stabil.
+
+---
+
+*Testumgebung: Chromium (Playwright), lokaler HTTP-Server. Demodaten der App (loadDemoIfEmpty). Zeilenangaben: `index.html` Stand Commit 97dd6ee (Runde 1) bzw. 1a5f141 (Runde 2).*
